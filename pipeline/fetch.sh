@@ -61,5 +61,10 @@ fi
 if [ -d "$C/oracc/translations/oracc_html_translations" ]; then
   mv "$C/oracc/translations/oracc_html_translations"/* "$C/oracc/translations/" && rmdir "$C/oracc/translations/oracc_html_translations"
 fi
+# Versification (STEPBible TVTMS, CC BY) and cross-references (OpenBible.info, CC BY)
+mkdir -p "$C/xrefs"
+get "https://raw.githubusercontent.com/STEPBible/STEPBible-Data/master/Versification/TVTMS%20-%20Translators%20Versification%20Traditions%20with%20Methodology%20for%20Standardisation%20for%20Eng%2BHeb%2BLat%2BGrk%2BOthers%20-%20STEPBible.org%20CC%20BY.txt" "$C/xrefs/tvtms.txt" || echo "TVTMS download failed"
+get https://a.openbible.info/data/cross-references.zip "$C/xrefs/cross-references.zip" || echo "OpenBible download failed"
+
 find "$C/oracc" -maxdepth 2 -type d | head -5
 echo "corpora ready"

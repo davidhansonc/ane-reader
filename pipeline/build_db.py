@@ -20,7 +20,7 @@ sys.path.insert(0, str(HERE))
 import net  # noqa: E402
 from db import Writer  # noqa: E402
 
-SOURCES = ["bible", "peshitta", "targums", "dss", "rabbinic", "coptic", "oracc", "etcsl", "cdli"]
+SOURCES = ["bible", "peshitta", "targums", "dss", "rabbinic", "coptic", "oracc", "etcsl", "cdli", "xrefs"]
 
 
 def main():
@@ -56,17 +56,18 @@ def main():
             timings[name] = round(time.time() - t)
             print(f"   {name}: {timings[name]}s, {sum(w.counts.values())} passages so far", flush=True)
 
-    from sources import cdli, coptic, dss, etcsl, oracc, peshitta, sefaria, usfm
+    from sources import cdli, coptic, dss, dss_greek, etcsl, oracc, peshitta, sefaria, usfm, xrefs
 
     step("bible", lambda: usfm.load(w, corpora, books))
     step("peshitta", lambda: peshitta.load(w, corpora, books))
     step("targums", lambda: sefaria.load_targums(w, books))
-    step("dss", lambda: dss.load(w, corpora))
+    step("dss", lambda: (dss.load(w, corpora), dss_greek.load(w)))
     step("rabbinic", lambda: sefaria.load_rabbinic(w, None))
     step("coptic", lambda: coptic.load(w, corpora, a.limit))
     seen = step("oracc", lambda: oracc.load(w, corpora, a.limit)) or set()
     step("etcsl", lambda: etcsl.load(w, a.limit, corpora))
     step("cdli", lambda: cdli.load(w, corpora, seen, a.limit))
+    links = step("xrefs", lambda: xrefs.load(w, corpora)) or {}
 
     con = w.con
     totals = {
@@ -86,7 +87,7 @@ def main():
     w.finish({"built_at": built, "corpus_versions": sources_line})
     os.replace(tmp, out)
     report = {"built_at": built, "totals": totals, "works_by_collection": by_top,
-              "passages_by_source": w.counts, "seconds": timings}
+              "passages_by_source": w.counts, "links": links, "seconds": timings}
     Path(a.report).write_text(json.dumps(report, indent=1, ensure_ascii=False))
     print(json.dumps(report, indent=1, ensure_ascii=False))
     print(f"wrote {out} ({out.stat().st_size / 1e6:.1f} MB)")

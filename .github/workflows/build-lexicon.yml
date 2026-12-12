@@ -1,0 +1,77 @@
+# Builds lexicon.db (the open lexicons for the Reference screen) and publishes it
+# (lexicon.db.gz + lexicon-manifest.json) to the "library" release, beside the texts.
+name: Build lexicons
+
+on:
+  push:
+    paths: [pipeline/build_lexicon.py, pipeline/fetch_lexica.sh, .github/workflows/build-lexicon.yml]
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish to the "library" release
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+concurrency: build-lexicon
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: library
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - run: pip install lxml
+
+      - name: Fetch lexicons
+        run: bash pipeline/fetch_lexica.sh
+
+      - name: Build lexicon.db
+        run: python pipeline/build_lexicon.py --out dist/lexicon.db
+
+      - name: Compress and write manifest
+        run: |
+          gzip -9 -k dist/lexicon.db
+          python - <<'PY'
+          import hashlib, json, sqlite3, time, os
+          db, gz = "dist/lexicon.db", "dist/lexicon.db.gz"
+          h = hashlib.sha256(open(gz, "rb").read()).hexdigest()
+          meta = dict(sqlite3.connect(db).execute("SELECT key, value FROM meta"))
+          m = {
+              "version": int(time.strftime("%Y%m%d%H%M", time.gmtime())),
+              "url": f"https://github.com/{os.environ['GITHUB_REPOSITORY']}/releases/download/{os.environ['TAG']}/lexicon.db.gz",
+              "sha256": h, "size": os.path.getsize(gz), "db_size": os.path.getsize(db),
+              "schema_version": int(meta.get("lexicon_schema", "1")), "built_at": meta.get("built_at"),
+              "corpus_versions": meta.get("lexicons", ""),
+          }
+          open("dist/lexicon-manifest.json", "w").write(json.dumps(m, indent=2))
+          print(json.dumps(m, indent=2))
+          PY
+
+      - name: Upload
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          retention-days: 1
+          name: lexicon-manifest
+          path: dist/lexicon-manifest.json
+
+      - name: Publish to the "library" release
+        if: github.event_name != 'workflow_dispatch' || inputs.publish
+        run: |
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --title "Library" --latest=false --target "${{ github.sha }}" \
+              --notes "Text database used by the app. Updated automatically by the Build library workflow."
+          fi
+          gh release upload "$TAG" dist/lexicon.db.gz --clobber
+          gh release upload "$TAG" dist/lexicon-manifest.json --clobber

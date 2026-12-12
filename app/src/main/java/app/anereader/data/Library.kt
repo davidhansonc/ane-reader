@@ -56,6 +56,31 @@ data class Passage(
     val text: String,
 )
 
+/** A link from one passage to another (see Library.crossRefs). */
+data class CrossRef(
+    val workKey: String,
+    val workTitle: String,
+    val bookRef: String?,
+    val bookLabel: String,
+    val ref: String?,
+    val end: String?,
+    val votes: Int,
+    val source: String,     // openbible | sefaria
+    val bookCount: Int,
+) {
+    val label: String
+        get() {
+            val isBible = workKey.startsWith("bible.") || workKey.startsWith("coptic.nt.")
+            val loc = when {
+                isBible || workKey.startsWith("sefaria.") -> listOfNotNull(bookRef?.takeIf { it.isNotEmpty() }, ref).joinToString(":")
+                bookCount > 1 -> listOfNotNull(bookLabel, ref).joinToString(", ")
+                else -> ref.orEmpty()
+            }
+            val span = end?.let { "–$it" }.orEmpty()
+            return "$workTitle $loc$span".trim()
+        }
+}
+
 /** A book plus what the reader screen needs around it. */
 data class BookContext(
     val book: Book,
@@ -168,6 +193,66 @@ class Library private constructor(private val db: SQLiteDatabase) {
             arrayOf(bookId.toString()),
         ) { Passage(it.getLong(0), it.getLong(1), it.getString(2), it.getString(3)) }
             .groupBy { it.versionId }
+    }
+
+    /** The versions that have passage [ref] in a book, with their text. */
+    fun versionsAt(bookId: Long, ref: String): List<Pair<Version, String>> {
+        val book = bookContext(bookId) ?: return emptyList()
+        val byId = book.versions.associateBy { it.id }
+        return query(
+            "SELECT version_id, text FROM passages WHERE book_id = ? AND ref = ?",
+            arrayOf(bookId.toString(), ref),
+        ) { (byId[it.getLong(0)]) to it.getString(1) }
+            .mapNotNull { (v, t) -> v?.let { it to t } }
+            .distinctBy { it.first.id }
+            .sortedBy { book.versions.indexOf(it.first) }
+    }
+
+    /** The passage refs of a book, in reading order (any version). */
+    fun passageRefs(bookId: Long): List<String> = query(
+        "SELECT ref FROM passages WHERE book_id = ? GROUP BY ref ORDER BY MIN(ord)",
+        arrayOf(bookId.toString()),
+    ) { it.getString(0) }
+
+    /** Works whose key starts with [prefix], e.g. "sefaria.". */
+    fun worksWithKeyPrefix(prefix: String, limit: Int = 2000): List<Work> = query(
+        "$WORK_SELECT WHERE w.key >= ? AND w.key < ? ORDER BY w.key LIMIT $limit",
+        arrayOf(prefix, prefix + "\uffff"),
+        ::readWork,
+    )
+
+    private val tables: Set<String> by lazy {
+        query("SELECT name FROM sqlite_master WHERE type = 'table'") { it.getString(0) }.toSet()
+    }
+
+    /**
+     * A verse number in another numbering ([scheme]: eng = English/KJV, lxx = Septuagint, vul = Vulgate)
+     * converted to the Hebrew (Masoretic) numbering the library uses; null when they agree or the map is missing.
+     */
+    fun mapVerse(scheme: String, book: String, ch: Int, v: Int): Pair<Int, Int>? {
+        if ("versemap" !in tables) return null
+        return query(
+            "SELECT to_ch, to_v FROM versemap WHERE scheme = ? AND book = ? AND ch = ? AND v = ?",
+            arrayOf(scheme, book, ch.toString(), v.toString()),
+        ) { it.getInt(0) to it.getInt(1) }.firstOrNull()
+    }
+
+    val hasCrossRefs: Boolean get() = "xrefs" in tables
+
+    /** Cross-references from passage [ref] of a book: OpenBible.info first (by votes), then Sefaria's links. */
+    fun crossRefs(bookId: Long, ref: String, limit: Int = 200): List<CrossRef> {
+        if ("xrefs" !in tables) return emptyList()
+        return query(
+            """SELECT w.key, w.title, b.ref, b.label, x.to_ref, x.to_end, x.votes, x.source,
+                      (SELECT COUNT(*) FROM books b2 WHERE b2.work_id = w.id)
+               FROM xrefs x JOIN books b ON b.id = x.to_book JOIN works w ON w.id = b.work_id
+               WHERE x.book_id = ? AND x.ref = ?
+               ORDER BY x.source, x.votes DESC, w.sort_key, b.ord LIMIT $limit""",
+            arrayOf(bookId.toString(), ref),
+        ) {
+            CrossRef(it.getString(0), it.getString(1), it.getStringOrNull(2), it.getString(3), it.getStringOrNull(4),
+                it.getStringOrNull(5), it.getInt(6), it.getString(7), it.getInt(8))
+        }
     }
 
     /** Find a book by its stable identity (work key + book ref). */

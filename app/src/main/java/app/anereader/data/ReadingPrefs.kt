@@ -14,6 +14,10 @@ class ReadingPrefs(context: Context) {
         get() = prefs.getLong("installed_version", 0L)
         set(v) = prefs.edit().putLong("installed_version", v).apply()
 
+    var lexiconVersion: Long
+        get() = prefs.getLong("lexicon_version", 0L)
+        set(v) = prefs.edit().putLong("lexicon_version", v).apply()
+
     /** GitHub token, only needed while the library's repository is private. */
     var githubToken: String
         get() = prefs.getString("github_token", "") ?: ""

@@ -7,6 +7,11 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import app.anereader.data.AiSettings
+import app.anereader.data.ChatSeed
+import app.anereader.data.ChatStore
+import app.anereader.data.ChatTools
+import app.anereader.data.Lexicon
+import app.anereader.data.ReadingSpot
 import app.anereader.data.KeysBackup
 import app.anereader.data.Library
 import app.anereader.data.LibraryInstaller
@@ -28,7 +33,22 @@ sealed interface LibraryState {
     data class Ready(val library: Library, val generation: Int) : LibraryState
 }
 
-data class DeepLink(val workKey: String, val bookRef: String?, val ref: String?)
+/** What the Reference screen opens with: a word or selection, and where it came from. */
+data class ReferenceRequest(
+    val query: String,
+    val context: String = "",
+    val source: String = "",
+    val language: String = "",    // language name, e.g. "Hebrew"
+)
+
+/** A passage to open: from another app (anereader://open?...) or from a link in the AI chat ([inApp]). */
+data class DeepLink(
+    val workKey: String,
+    val bookRef: String?,
+    val ref: String?,
+    val version: String? = null,   // a version key to show (added beside the main text if needed)
+    val inApp: Boolean = false,    // opened from inside the app: Back returns there
+)
 
 sealed interface UpdateState {
     data object Idle : UpdateState
@@ -53,6 +73,28 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
 
     var state: LibraryState by mutableStateOf(LibraryState.Loading)
         private set
+
+    // ---- lexicons (lexicon.db, a separate download) ----
+    val lexiconInstaller = LibraryInstaller(app, Lexicon.DB_NAME) { prefs.githubToken }
+    var lexicon: Lexicon? by mutableStateOf(null)
+        private set
+    var lexiconUpdate: UpdateState by mutableStateOf(UpdateState.Idle)
+        private set
+    private var lexiconJob: Job? = null
+
+    // ---- AI chat ----
+    val chats = ChatStore(app, viewModelScope, ai, ChatTools(
+        library = { (state as? LibraryState.Ready)?.library },
+        lexicon = { lexicon },
+    ))
+    /** Where the reader is, for the chat (set by the reader screen). */
+    var readingSpot: ReadingSpot? = null
+    /** Which of the two study tabs (chat, reference) the top-bar button opens. */
+    var studyTab: String = "chat"
+    /** The word or selection the Reference screen opens with. */
+    var pendingReference: ReferenceRequest? by mutableStateOf(null)
+
+    fun startChat(seed: ChatSeed) = chats.startSeeded(seed)
     var update: UpdateState by mutableStateOf(UpdateState.Idle)
         private set
 
@@ -65,6 +107,63 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
 
     init {
         viewModelScope.launch { load() }
+        viewModelScope.launch { openLexicon() }
+    }
+
+    private suspend fun openLexicon() {
+        lexiconInstaller.cleanUp()
+        if (!lexiconInstaller.isInstalled()) return
+        lexicon = runCatching { withContext(Dispatchers.IO) { Lexicon.open(lexiconInstaller.dbFile) } }.getOrNull()
+    }
+
+    private val lexiconManifestUrl: String
+        get() = BuildConfig.LIBRARY_MANIFEST_URL.substringBeforeLast('/') + "/lexicon-manifest.json"
+
+    fun checkLexicon() {
+        if (lexiconJob?.isActive == true) return
+        lexiconUpdate = UpdateState.Checking
+        lexiconJob = viewModelScope.launch {
+            lexiconUpdate = try {
+                val m = lexiconInstaller.fetchManifest(lexiconManifestUrl)
+                when {
+                    m.schemaVersion > LEXICON_SCHEMA -> UpdateState.AppTooOld(m)
+                    lexiconInstaller.isInstalled() && m.version <= prefs.lexiconVersion -> UpdateState.UpToDate
+                    else -> UpdateState.Available(m)
+                }
+            } catch (e: Exception) {
+                UpdateState.Failed(e.message ?: e.toString())
+            }
+        }
+    }
+
+    fun downloadLexicon(manifest: LibraryManifest) {
+        if (lexiconJob?.isActive == true) return
+        lexiconUpdate = UpdateState.Downloading(0f)
+        lexiconJob = viewModelScope.launch {
+            try {
+                lexiconInstaller.download(manifest) { p -> lexiconUpdate = UpdateState.Downloading(p) }
+                withContext(NonCancellable) {
+                    lexicon?.close()
+                    lexicon = null
+                    withContext(Dispatchers.IO) { lexiconInstaller.commit() }
+                    prefs.lexiconVersion = manifest.version
+                    openLexicon()
+                    lexiconUpdate = UpdateState.UpToDate
+                }
+            } catch (e: CancellationException) {
+                lexiconInstaller.cleanUp()
+                lexiconUpdate = UpdateState.Idle
+                throw e
+            } catch (e: Exception) {
+                lexiconInstaller.cleanUp()
+                lexiconUpdate = UpdateState.Failed(e.message ?: e.toString())
+                if (lexicon == null) openLexicon()
+            }
+        }
+    }
+
+    fun cancelLexiconDownload() {
+        lexiconJob?.cancel()
     }
 
     private suspend fun load() {
@@ -148,5 +247,10 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
 
     override fun onCleared() {
         (state as? LibraryState.Ready)?.library?.close()
+        lexicon?.close()
+    }
+
+    companion object {
+        const val LEXICON_SCHEMA = 1
     }
 }

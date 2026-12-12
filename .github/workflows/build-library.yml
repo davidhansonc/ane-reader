@@ -4,7 +4,7 @@ name: Build library
 
 on:
   push:
-    paths: [pipeline/**.py, pipeline/fetch.sh, .github/workflows/build-library.yml]
+    paths: [pipeline/**.py, "!pipeline/build_lexicon.py", pipeline/fetch.sh, .github/workflows/build-library.yml]
   schedule:
     - cron: "41 9 3 * *"      # monthly: the 3rd at 09:41 UTC
   workflow_dispatch:
@@ -66,8 +66,10 @@ jobs:
 
       - name: Upload report
         if: always()
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
+          retention-days: 1
           name: build-report
           path: pipeline/build_report.json
 

@@ -208,6 +208,8 @@ class Writer:
         con.execute("DELETE FROM versions WHERE id NOT IN (SELECT DISTINCT version_id FROM passages)")
         con.execute("DELETE FROM books WHERE id NOT IN (SELECT DISTINCT book_id FROM passages)")
         con.execute("DELETE FROM works WHERE id NOT IN (SELECT DISTINCT work_id FROM books)")
+        if con.execute("SELECT 1 FROM sqlite_master WHERE name = 'xrefs'").fetchone():
+            con.execute("DELETE FROM xrefs WHERE book_id NOT IN (SELECT id FROM books) OR to_book NOT IN (SELECT id FROM books)")
         # Version order: original, ancient, English, other modern; then insertion order.
         rows = con.execute("SELECT id, work_id, kind FROM versions ORDER BY work_id, id").fetchall()
         rows.sort(key=lambda r: (r[1], KIND_ORDER.get(r[2], 9), r[0]))

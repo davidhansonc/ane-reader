@@ -3,6 +3,8 @@ package app.anereader.ui
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -58,6 +60,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalTextToolbar
 import androidx.compose.ui.platform.LocalView
@@ -67,10 +75,14 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.anereader.DeepLink
 import app.anereader.LibraryViewModel
+import app.anereader.ReferenceRequest
+import app.anereader.data.ReadingSpot
 import app.anereader.data.AiClient
 import app.anereader.data.AlignedRow
 import app.anereader.data.BookContext
+import app.anereader.data.CrossRef
 import app.anereader.data.Library
 import app.anereader.data.Passage
 import app.anereader.data.ReadingPrefs
@@ -102,6 +114,8 @@ fun ReaderScreen(
     onBack: () -> Unit,
     onOpenSettings: () -> Unit,
     onGoToBook: (Long) -> Unit,
+    onOpenChat: () -> Unit = {},
+    onOpenReference: () -> Unit = {},
 ) {
     val prefs = vm.prefs
     val store = vm.translations
@@ -109,6 +123,7 @@ fun ReaderScreen(
     var fontSize by remember { mutableFloatStateOf(prefs.fontSize) }
     var menu by remember { mutableStateOf(false) }
     var showLayers by remember { mutableStateOf(false) }
+    var showGoTo by remember { mutableStateOf(false) }
 
     val title = ctx?.let { if (it.work.bookCount > 1) "${it.work.title} · ${it.book.label}" else it.work.title } ?: ""
 
@@ -117,7 +132,13 @@ fun ReaderScreen(
         subtitle = ctx?.groupName,
         onBack = onBack,
         actions = {
-            TextButton(onClick = { showLayers = true }, enabled = ctx != null) { Text("Versions") }
+            IconButton(onClick = {
+                if (vm.studyTab == "reference") {
+                    vm.pendingReference = ReferenceRequest("", source = title,
+                        language = ctx?.versions?.firstOrNull { it.kind == "original" && it.key != "cun" }?.languageName ?: "")
+                    onOpenReference()
+                } else onOpenChat()
+            }) { Icon(AppIcons.Chat, contentDescription = "AI chat and Reference") }
             IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, contentDescription = "More") }
             ReaderMenu(
                 expanded = menu,
@@ -126,12 +147,36 @@ fun ReaderScreen(
                 onFontSize = { fontSize = it.coerceIn(12f, 40f); prefs.fontSize = fontSize },
                 vm = vm,
                 ctx = ctx,
+                onVersions = { menu = false; showLayers = true },
+                onGoTo = { menu = false; showGoTo = true },
             )
+            if (showGoTo) GoToDialog(library, onOpen = { showGoTo = false; vm.pendingLink = it.toLink() }, onDismiss = { showGoTo = false })
         },
     ) { padding ->
         if (ctx == null) return@ScreenScaffold Loading(padding)
-        ReaderBody(library, vm, ctx, title, fontSize, padding, showLayers, { showLayers = it }, onOpenSettings, onGoToBook)
+        ReaderBody(library, vm, ctx, title, fontSize, padding, showLayers, { showLayers = it }, onOpenSettings, onGoToBook,
+            onOpenChat, onOpenReference)
     }
+}
+
+/** Ancient Maps (the map app) shows the places named in a Bible chapter: ancientmaps://open?ref=Gen.12 (OSIS book). */
+private val OSIS = mapOf(
+    "GEN" to "Gen", "EXO" to "Exod", "LEV" to "Lev", "NUM" to "Num", "DEU" to "Deut", "JOS" to "Josh", "JDG" to "Judg", "RUT" to "Ruth",
+    "1SA" to "1Sam", "2SA" to "2Sam", "1KI" to "1Kgs", "2KI" to "2Kgs", "1CH" to "1Chr", "2CH" to "2Chr", "EZR" to "Ezra", "NEH" to "Neh",
+    "EST" to "Esth", "JOB" to "Job", "PSA" to "Ps", "PRO" to "Prov", "ECC" to "Eccl", "SNG" to "Song", "ISA" to "Isa", "JER" to "Jer",
+    "LAM" to "Lam", "EZK" to "Ezek", "DAN" to "Dan", "HOS" to "Hos", "JOL" to "Joel", "AMO" to "Amos", "OBA" to "Obad", "JON" to "Jonah",
+    "MIC" to "Mic", "NAM" to "Nah", "HAB" to "Hab", "ZEP" to "Zeph", "HAG" to "Hag", "ZEC" to "Zech", "MAL" to "Mal",
+    "MAT" to "Matt", "MRK" to "Mark", "LUK" to "Luke", "JHN" to "John", "ACT" to "Acts", "ROM" to "Rom", "1CO" to "1Cor", "2CO" to "2Cor",
+    "GAL" to "Gal", "EPH" to "Eph", "PHP" to "Phil", "COL" to "Col", "1TH" to "1Thess", "2TH" to "2Thess", "1TI" to "1Tim", "2TI" to "2Tim",
+    "TIT" to "Titus", "PHM" to "Phlm", "HEB" to "Heb", "JAS" to "Jas", "1PE" to "1Pet", "2PE" to "2Pet", "1JN" to "1John", "2JN" to "2John",
+    "3JN" to "3John", "JUD" to "Jude", "REV" to "Rev",
+)
+
+private fun mapsLink(ctx: BookContext): String? {
+    val book = OSIS[ctx.work.key.removePrefix("bible.").uppercase()] ?: return null
+    if (!ctx.work.key.startsWith("bible.")) return null
+    val ch = ctx.book.ref?.toIntOrNull() ?: return null
+    return "ancientmaps://open?ref=$book.$ch"
 }
 
 /** Chapter-wide actions live in the overflow menu; they talk to the body through [chapterRequests]. */
@@ -145,9 +190,22 @@ private fun ReaderMenu(
     onFontSize: (Float) -> Unit,
     vm: LibraryViewModel,
     ctx: BookContext?,
+    onVersions: () -> Unit,
+    onGoTo: () -> Unit,
 ) {
     DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
         if (ctx != null) {
+            DropdownMenuItem(text = { Text("Versions…") }, onClick = onVersions)
+            DropdownMenuItem(text = { Text("Go to…") }, onClick = onGoTo)
+            mapsLink(ctx)?.let { url ->
+                val context = LocalContext.current
+                DropdownMenuItem(text = { Text("Places on the map") }, onClick = {
+                    onDismiss()
+                    val ok = runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }.isSuccess
+                    if (!ok) android.widget.Toast.makeText(context, "Ancient Maps isn't installed.", android.widget.Toast.LENGTH_SHORT).show()
+                })
+            }
+            HorizontalDivider()
             Target.entries.forEach { t ->
                 DropdownMenuItem(
                     text = { Text("Translate ${if (ctx.work.bookCount > 1) "chapter" else "text"} into ${t.label}") },
@@ -179,6 +237,8 @@ private fun ReaderBody(
     setShowLayers: (Boolean) -> Unit,
     onOpenSettings: () -> Unit,
     onGoToBook: (Long) -> Unit,
+    onOpenChat: () -> Unit,
+    onOpenReference: () -> Unit,
 ) {
     val prefs = vm.prefs
     val store = vm.translations
@@ -231,7 +291,12 @@ private fun ReaderBody(
     LaunchedEffect(listState, rows) {
         snapshotFlow { listState.firstVisibleItemIndex }
             .distinctUntilChanged()
-            .collect { i -> rows.getOrNull(i)?.let { prefs.savePosition(workKey, bookRef, it.ref) } }
+            .collect { i ->
+                rows.getOrNull(i)?.let {
+                    prefs.savePosition(workKey, bookRef, it.ref)
+                    vm.readingSpot = ReadingSpot(workKey, ctx.work.title, bookRef, ctx.book.label, it.ref)
+                }
+            }
     }
 
     fun aids(): List<Pair<String, Map<String, String>>> =
@@ -260,15 +325,27 @@ private fun ReaderBody(
 
     val view = LocalView.current
     val toolbar = remember(view, rows, primary) {
-        ReaderTextToolbar(view) { action, text ->
-            aiTarget = AiTarget(
-                action = action,
-                selection = text,
-                context = contextAround(rows, primary.id, text, listState.firstVisibleItemIndex),
-                source = title,
-                language = guessLanguage(text, shown),
-            )
-        }
+        ReaderTextToolbar(
+            view,
+            onAiAction = { action, text ->
+                aiTarget = AiTarget(
+                    action = action,
+                    selection = text,
+                    context = contextAround(rows, primary.id, text, listState.firstVisibleItemIndex),
+                    source = title,
+                    language = guessLanguage(text, shown),
+                )
+            },
+            onReference = { text ->
+                vm.pendingReference = ReferenceRequest(
+                    query = text,
+                    context = contextAround(rows, primary.id, text, listState.firstVisibleItemIndex),
+                    source = title,
+                    language = guessLanguage(text, shown),
+                )
+                onOpenReference()
+            },
+        )
     }
 
     Column(Modifier.fillMaxSize().padding(top = padding.calculateTopPadding())) {
@@ -321,8 +398,14 @@ private fun ReaderBody(
     }
 
     passageTarget?.let { t ->
+        val xrefs = rememberQuery(library, ctx.book.id, t.row.ref) { library.crossRefs(ctx.book.id, t.row.ref) }
         PassageSheet(
             row = t.row,
+            crossRefs = xrefs.orEmpty(),
+            onOpenRef = { x ->
+                passageTarget = null
+                vm.pendingLink = DeepLink(x.workKey, x.bookRef, x.ref, inApp = true)
+            },
             versions = shown,
             mine = mineByRef[t.row.ref].orEmpty(),
             source = sourceVersion,
@@ -339,6 +422,18 @@ private fun ReaderBody(
                 } ?: throw IllegalStateException("The model returned no translation.")
             },
             onDelete = { target -> scope.launch { store.delete(workKey, bookRef, target, t.row.ref) } },
+            onSaveEdit = { target, text ->
+                val old = mineByRef[t.row.ref]?.get(target)
+                val by = when {
+                    old == null -> "written by you"
+                    old.model == "written by you" || old.model.endsWith("edited by you") -> old.model
+                    else -> "${old.model}, edited by you"
+                }
+                scope.launch {
+                    store.save(listOf(SavedTranslation(workKey, bookRef, t.row.ref, target, text, old?.sourceVersion ?: sourceVersion.key,
+                        by, System.currentTimeMillis(), ctx.work.title, ctx.book.label)))
+                }
+            },
             onCopy = { text ->
                 val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                 cm.setPrimaryClip(ClipData.newPlainText("passage", text))
@@ -354,6 +449,7 @@ private fun ReaderBody(
             settings = vm.ai,
             onDismiss = { aiTarget = null },
             onOpenSettings = { aiTarget = null; onOpenSettings() },
+            onContinueInChat = { seed -> aiTarget = null; vm.startChat(seed); onOpenChat() },
         )
     }
 
@@ -420,7 +516,7 @@ private fun ReaderBody(
  * Default: the first (original-language) version, with the first English one beside it.
  * Cuneiform signs also show their transliteration, since the signs are generated from it.
  */
-private fun defaultLayers(versions: List<Version>): ReadingPrefs.Layers {
+internal fun defaultLayers(versions: List<Version>): ReadingPrefs.Layers {
     val primary = versions.firstOrNull()
     val translit = if (primary?.key == "cun") versions.firstOrNull { it != primary && it.kind == "original" } else null
     val english = versions.firstOrNull { it.isEnglish && it != primary }
@@ -474,7 +570,7 @@ private fun RowBlock(
         Target.entries.forEach { t ->
             mine[t]?.let { m ->
                 Text(
-                    "My ${t.short}  ${m.text}",
+                    m.text,
                     fontFamily = TextFont,
                     fontSize = (fontSize * 0.82f).sp,
                     lineHeight = (fontSize * 0.82f * 1.45f).sp,
@@ -489,8 +585,15 @@ private fun RowBlock(
 
 @Composable
 private fun VersionText(p: Passage, v: Version, size: Float, tag: String?) {
+    val tagColor = MaterialTheme.colorScheme.secondary
     Text(
-        if (tag == null) p.text else "$tag  ${p.text}",
+        if (tag == null) AnnotatedString(p.text) else buildAnnotatedString {
+            append(p.text)
+            // Where the text comes from, after it, small, in its own direction.
+            withStyle(SpanStyle(fontSize = (size * 0.72f).sp, color = tagColor, fontFamily = FontFamily.Default)) {
+                append("\u2068  — $tag\u2069")
+            }
+        },
         fontFamily = fontFor(v.key),
         fontSize = size.sp,
         lineHeight = (size * 1.5f).sp,
@@ -612,6 +715,8 @@ private fun VersionLabel(v: Version, modifier: Modifier = Modifier) {
 @Composable
 private fun PassageSheet(
     row: AlignedRow,
+    crossRefs: List<CrossRef>,
+    onOpenRef: (CrossRef) -> Unit,
     versions: List<Version>,
     mine: Map<Target, SavedTranslation>,
     source: Version,
@@ -619,6 +724,7 @@ private fun PassageSheet(
     hasKey: Boolean,
     onTranslate: suspend (Target, String) -> String,
     onDelete: (Target) -> Unit,
+    onSaveEdit: (Target, String) -> Unit,
     onCopy: (String) -> Unit,
     onOpenSettings: () -> Unit,
     onDismiss: () -> Unit,
@@ -626,6 +732,8 @@ private fun PassageSheet(
     val scope = rememberCoroutineScope()
     var busy by remember { mutableStateOf<Target?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
+    var editing by remember { mutableStateOf<Target?>(null) }
+    var draft by remember { mutableStateOf("") }
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(
             Modifier
@@ -649,11 +757,33 @@ private fun PassageSheet(
                         }
                     }
                     Target.entries.forEach { t ->
-                        mine[t]?.let { m ->
-                            Text("My ${t.label} (${m.model})", style = MaterialTheme.typography.labelSmall,
+                        mine[t]?.takeIf { editing != t }?.let { m ->
+                            Text("Your ${t.label} translation (${m.model})", style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.tertiary)
                             Text(m.text, fontFamily = TextFont)
                         }
+                    }
+                }
+            }
+            if (crossRefs.isNotEmpty()) CrossRefList(crossRefs, onOpenRef)
+            editing?.let { t ->
+                OutlinedTextField(
+                    value = draft,
+                    onValueChange = { draft = it },
+                    label = { Text("Your ${t.label} translation") },
+                    textStyle = MaterialTheme.typography.bodyLarge.copy(fontFamily = TextFont),
+                    modifier = Modifier.fillMaxWidth(),
+                    minLines = 3,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(enabled = draft.isNotBlank(), onClick = { onSaveEdit(t, draft.trim()); editing = null }) { Text("Save") }
+                    TextButton(onClick = { editing = null }) { Text("Cancel") }
+                }
+            }
+            if (editing == null) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Target.entries.forEach { t ->
+                    TextButton(onClick = { draft = mine[t]?.text.orEmpty(); editing = t }) {
+                        Text(if (mine[t] != null) "Edit ${t.short}" else "Write ${t.short}")
                     }
                 }
             }
@@ -696,7 +826,7 @@ private fun PassageSheet(
                     onCopy(buildString {
                         append(row.ref)
                         versions.forEach { v -> row.cells[v.id]?.let { append("\n${versionTag(v)}: ${it.text}") } }
-                        mine.values.forEach { append("\nMy ${it.target.short}: ${it.text}") }
+                        mine.values.forEach { append("\n${it.target.short}: ${it.text}") }
                     })
                 }) { Text("Copy") }
                 Target.entries.forEach { t ->
@@ -708,6 +838,31 @@ private fun PassageSheet(
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+        }
+    }
+}
+
+/** Cross-references of a passage: OpenBible.info (most-voted first), then Sefaria's links. */
+@Composable
+private fun CrossRefList(refs: List<CrossRef>, onOpen: (CrossRef) -> Unit) {
+    var all by remember(refs) { mutableStateOf(false) }
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        refs.groupBy { it.source }.forEach { (source, list) ->
+            Text(
+                if (source == "sefaria") "Linked passages (Sefaria)" else "Cross-references (OpenBible.info)",
+                style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.secondary,
+            )
+            val shown = if (all) list else list.take(12)
+            shown.forEach { x ->
+                Text(
+                    x.label, color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onOpen(x) }
+                        .padding(vertical = 6.dp),
+                )
+            }
+            if (!all && list.size > 12) TextButton(onClick = { all = true }) { Text("Show all ${list.size}") }
         }
     }
 }

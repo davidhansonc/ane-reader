@@ -32,22 +32,26 @@ data class LibraryManifest(
  * New databases are written beside the old one and renamed over it, so a
  * failed download never leaves a broken library.
  */
-class LibraryInstaller(private val context: Context, private val token: () -> String = { "" }) {
+class LibraryInstaller(
+    private val context: Context,
+    private val dbName: String = DB_NAME,
+    private val token: () -> String = { "" },
+) {
 
-    val dbFile = File(context.filesDir, DB_NAME)
-    private val partFile = File(context.filesDir, "$DB_NAME.gz.part")
-    private val tmpFile = File(context.filesDir, "$DB_NAME.tmp")
+    val dbFile = File(context.filesDir, dbName)
+    private val partFile = File(context.filesDir, "$dbName.gz.part")
+    private val tmpFile = File(context.filesDir, "$dbName.tmp")
 
     fun isInstalled(): Boolean = dbFile.exists()
 
     fun hasBundledDb(): Boolean = try {
-        context.assets.open(DB_NAME).close(); true
+        context.assets.open(dbName).close(); true
     } catch (e: IOException) {
         false
     }
 
     suspend fun installBundled() = withContext(Dispatchers.IO) {
-        context.assets.open(DB_NAME).use { input ->
+        context.assets.open(dbName).use { input ->
             tmpFile.outputStream().use { input.copyTo(it, BUFFER) }
         }
         commit()

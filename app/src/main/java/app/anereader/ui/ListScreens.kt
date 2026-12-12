@@ -44,6 +44,7 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import app.anereader.data.GoToHit
 import app.anereader.data.Group
 import app.anereader.data.Library
 import app.anereader.data.ReadingPrefs
@@ -108,6 +109,9 @@ fun HomeScreen(
     onSaved: () -> Unit,
     onAbout: () -> Unit,
     onSettings: () -> Unit,
+    onChat: () -> Unit = {},
+    onReference: () -> Unit = {},
+    onGoTo: (GoToHit) -> Unit = {},
 ) {
     val groups = rememberQuery(library) { library.groups(null) }
     val lastRead = remember { prefs.lastRead() }
@@ -115,10 +119,12 @@ fun HomeScreen(
     var filter by rememberSaveable { mutableStateOf("") }
     val folded = foldForSearch(filter.trim())
     val results = rememberQuery(library, folded) { if (folded.length >= 2) library.searchWorks(folded) else null }
+    val hits = rememberGoTo(library, filter)
 
     ScreenScaffold(
         title = "ANE Reader",
         actions = {
+            IconButton(onClick = onChat) { Icon(AppIcons.Chat, contentDescription = "AI chat and Reference") }
             IconButton(onClick = onSaved) { Icon(Icons.Filled.Star, contentDescription = "Saved translations") }
             IconButton(onClick = onSettings) { Icon(Icons.Filled.Settings, contentDescription = "Settings") }
             IconButton(onClick = onAbout) { Icon(Icons.Filled.Info, contentDescription = "About") }
@@ -127,11 +133,17 @@ fun HomeScreen(
         if (groups == null) return@ScreenScaffold Loading(padding)
         // The search box sits above the list so typing never rebuilds it (which would drop focus).
         Column(Modifier.fillMaxSize().padding(top = padding.calculateTopPadding())) {
-            SearchField(filter, { filter = it }, "Search titles")
+            SearchField(filter, { filter = it }, "Search titles or go to Gen 12:6")
             LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = padding.calculateBottomPadding())) {
                 if (folded.length >= 2) {
                     val r = results.orEmpty()
-                    if (results != null && r.isEmpty()) item { Text("No titles match.", Modifier.padding(16.dp)) }
+                    val g = hits.orEmpty()
+                    goToItems(g, onGoTo)
+                    if (results != null && r.isEmpty() && g.isEmpty()) item { Text("No titles match.", Modifier.padding(16.dp)) }
+                    if (g.isNotEmpty() && r.isNotEmpty()) item(key = "titles-head") {
+                        Text("Titles", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(start = 16.dp, top = 8.dp))
+                    }
                     items(r, key = { it.id }) { w -> WorkItem(w) { onWork(w) } }
                     return@LazyColumn
                 }

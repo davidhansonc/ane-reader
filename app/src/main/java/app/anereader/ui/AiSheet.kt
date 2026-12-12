@@ -36,6 +36,7 @@ import app.anereader.data.AiAction
 import app.anereader.data.AiClient
 import app.anereader.data.AiRequest
 import app.anereader.data.AiSettings
+import app.anereader.data.ChatSeed
 import kotlinx.coroutines.CancellationException
 
 /** One selection sent to the AI: the action picked first, the text, and its context. */
@@ -48,7 +49,7 @@ data class AiTarget(
 )
 
 /**
- * Bottom sheet with Translate / Parse / Define tabs for a selection.
+ * Bottom sheet with Translate / Parse / Define / Explain tabs for a selection; a result can be carried into the AI chat.
  * Each tab is requested the first time it's opened and kept while the sheet is open.
  */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -58,6 +59,7 @@ fun AiSheet(
     settings: AiSettings,
     onDismiss: () -> Unit,
     onOpenSettings: () -> Unit,
+    onContinueInChat: ((ChatSeed) -> Unit)? = null,
 ) {
     var action by rememberSaveable(target) { mutableStateOf(target.action) }
     val results = remember(target) { mutableStateMapOf<AiAction, Result<String>>() }
@@ -112,7 +114,7 @@ fun AiSheet(
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
-                        Text("Add your Anthropic API key in Settings to use Translate, Parse and Define.")
+                        Text("Add your Anthropic API key in Settings to use Translate, Parse, Define and Explain.")
                         Button(onClick = onOpenSettings) { Text("Open Settings") }
                     }
                     result == null -> CircularProgressIndicator()
@@ -132,6 +134,12 @@ fun AiSheet(
                         )
                     }
                 }
+            }
+            val done = result?.getOrNull()
+            if (done != null && onContinueInChat != null) {
+                OutlinedButton(onClick = {
+                    onContinueInChat(ChatSeed(action.label, target.selection, target.context, target.source, done, target.language))
+                }) { Text("Continue in chat") }
             }
             Text(
                 "AI answers can contain mistakes. Model: ${settings.model}",

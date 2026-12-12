@@ -3,4 +3,5 @@
 <full-backup-content>
     <exclude domain="sharedpref" path="ai.xml" />
     <exclude domain="file" path="ane.db" />
+    <exclude domain="file" path="lexicon.db" />
 </full-backup-content>
