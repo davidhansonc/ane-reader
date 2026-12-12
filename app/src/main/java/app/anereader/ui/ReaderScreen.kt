@@ -3,6 +3,8 @@ package app.anereader.ui
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -157,6 +159,26 @@ fun ReaderScreen(
     }
 }
 
+/** Ancient Maps (the map app) shows the places named in a Bible chapter: ancientmaps://open?ref=Gen.12 (OSIS book). */
+private val OSIS = mapOf(
+    "GEN" to "Gen", "EXO" to "Exod", "LEV" to "Lev", "NUM" to "Num", "DEU" to "Deut", "JOS" to "Josh", "JDG" to "Judg", "RUT" to "Ruth",
+    "1SA" to "1Sam", "2SA" to "2Sam", "1KI" to "1Kgs", "2KI" to "2Kgs", "1CH" to "1Chr", "2CH" to "2Chr", "EZR" to "Ezra", "NEH" to "Neh",
+    "EST" to "Esth", "JOB" to "Job", "PSA" to "Ps", "PRO" to "Prov", "ECC" to "Eccl", "SNG" to "Song", "ISA" to "Isa", "JER" to "Jer",
+    "LAM" to "Lam", "EZK" to "Ezek", "DAN" to "Dan", "HOS" to "Hos", "JOL" to "Joel", "AMO" to "Amos", "OBA" to "Obad", "JON" to "Jonah",
+    "MIC" to "Mic", "NAM" to "Nah", "HAB" to "Hab", "ZEP" to "Zeph", "HAG" to "Hag", "ZEC" to "Zech", "MAL" to "Mal",
+    "MAT" to "Matt", "MRK" to "Mark", "LUK" to "Luke", "JHN" to "John", "ACT" to "Acts", "ROM" to "Rom", "1CO" to "1Cor", "2CO" to "2Cor",
+    "GAL" to "Gal", "EPH" to "Eph", "PHP" to "Phil", "COL" to "Col", "1TH" to "1Thess", "2TH" to "2Thess", "1TI" to "1Tim", "2TI" to "2Tim",
+    "TIT" to "Titus", "PHM" to "Phlm", "HEB" to "Heb", "JAS" to "Jas", "1PE" to "1Pet", "2PE" to "2Pet", "1JN" to "1John", "2JN" to "2John",
+    "3JN" to "3John", "JUD" to "Jude", "REV" to "Rev",
+)
+
+private fun mapsLink(ctx: BookContext): String? {
+    val book = OSIS[ctx.work.key.removePrefix("bible.").uppercase()] ?: return null
+    if (!ctx.work.key.startsWith("bible.")) return null
+    val ch = ctx.book.ref?.toIntOrNull() ?: return null
+    return "ancientmaps://open?ref=$book.$ch"
+}
+
 /** Chapter-wide actions live in the overflow menu; they talk to the body through [chapterRequests]. */
 private val chapterRequests = mutableStateOf<Pair<String, String>?>(null)   // action -> target code
 
@@ -175,6 +197,14 @@ private fun ReaderMenu(
         if (ctx != null) {
             DropdownMenuItem(text = { Text("Versions…") }, onClick = onVersions)
             DropdownMenuItem(text = { Text("Go to…") }, onClick = onGoTo)
+            mapsLink(ctx)?.let { url ->
+                val context = LocalContext.current
+                DropdownMenuItem(text = { Text("Places on the map") }, onClick = {
+                    onDismiss()
+                    val ok = runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }.isSuccess
+                    if (!ok) android.widget.Toast.makeText(context, "Ancient Maps isn't installed.", android.widget.Toast.LENGTH_SHORT).show()
+                })
+            }
             HorizontalDivider()
             Target.entries.forEach { t ->
                 DropdownMenuItem(
